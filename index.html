@@ -69,6 +69,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.78rem;color:#dcdaeb;l
 @media(pointer:coarse){#dash{display:block}}
 @media(max-width:530px){.choices{grid-template-columns:1fr}.card{min-height:0}#sound{display:none}}
 </style>
+<script src="/neoburi-sdk.js"></script>
 </head>
 <body>
 <!--
@@ -953,10 +954,55 @@ function frame(now){
     return c.next;
   }
 
+  let savedCampaign = null;
+  function getCampScore(stagesCleared, kills) {
+    return Math.max(0, Math.round(kills * 10 + Math.max(0, stagesCleared) * 500));
+  }
+  function persistCampaign(c) {
+    if (!c || !c.plan || botOn) return;
+    const snap = {
+      seed: c.seed,
+      stage: c.stage,
+      totalKills: c.totalKills,
+      totalTime: c.totalTime,
+      bags: c.bags,
+      last: c.last,
+      plan: c.plan,
+      perk: c.perk,
+    };
+    savedCampaign = snap;
+    if (window.Neoburi) window.Neoburi.save(snap, 'default', { silent: false });
+  }
+  window.__neoburiNeonSetSaved = (data) => {
+    savedCampaign = data && data.stage >= 2 && data.plan ? data : null;
+    if (screen === 'title') show('title');
+  };
+  window.__neoburiNeonGetSaved = () => savedCampaign;
+  window.__neoburiNeonResume = () => {
+    if (!savedCampaign || !savedCampaign.plan) return;
+    audio(); botOn = false; acc = 0; beat = -1; shotAt = gemAt = 0;
+    const c = {
+      seed: savedCampaign.seed >>> 0 || 1,
+      stage: Math.max(0, (savedCampaign.stage | 0) - 1),
+      totalKills: Number(savedCampaign.totalKills) || 0,
+      totalTime: Number(savedCampaign.totalTime) || 0,
+      bags: JSON.parse(JSON.stringify(savedCampaign.bags || {})),
+      last: JSON.parse(JSON.stringify(savedCampaign.last || {})),
+      plan: null,
+      next: null,
+      choices: [],
+      perk: savedCampaign.perk ?? null,
+    };
+    run = enter(c, { ...savedCampaign.plan }, savedCampaign.perk ?? null);
+    camX = camZ = 0;
+    show('play');
+  };
+
   function advance(i) {
     const c=run.camp;
     if(screen!=='between'||!c?.next||!c.choices.includes(i)) return;
     run=enter(c,c.next,i);
+    persistCampaign(run.camp);
     acc=0; beat=-1; shotAt=gemAt=0; camX=camZ=0;
     show('play');
   }
@@ -1158,6 +1204,9 @@ function frame(now){
         advance(priority.find(i=>c.choices.includes(i)));
         return;
       }
+      if(window.Neoburi){
+        window.Neoburi.submitScore(getCampScore(c.stage, c.totalKills), { stage: c.stage, kills: c.totalKills });
+      }
       panel.innerHTML=`
         <div class="eyebrow">${c.stage}구역 돌파 · 누적 ${c.totalKills} 처치</div>
         <h2>다음 구역: ${maps[next.map].name}</h2>
@@ -1187,9 +1236,15 @@ function frame(now){
     }
     if(name==='lost' && run.camp){
       const c=run.camp;
+      const totalKills=c.totalKills+run.kills;
+      if(!botOn && window.Neoburi){
+        window.Neoburi.submitScore(getCampScore(c.stage-1, totalKills), { stage: c.stage, kills: totalKills });
+        savedCampaign=null;
+        window.Neoburi.clearSave();
+      }
       panel.querySelector('p').innerHTML=
         `<strong>${c.stage}구역 · ${maps[c.plan.map].name}</strong>에서 종료<br>`+
-        `구역 ${c.stage-1}개 돌파 · 누적 ${c.totalKills+run.kills} 처치 · `+
+        `구역 ${c.stage-1}개 돌파 · 누적 ${totalKills} 처치 · `+
         `총 ${mmss(c.totalTime+run.t)} 생존`;
     }
   };
@@ -1265,12 +1320,38 @@ const DEV_TOOLS = false;
 const showWithCampaign = show;
 show = function (name) {
   showWithCampaign(name);
-  if (name !== 'title' || DEV_TOOLS) return;
+  if (name !== 'title') return;
 
-  for (const button of panel.querySelectorAll('.row button')) {
-    if (button.dataset.act !== 'start') button.remove();
+  if (!DEV_TOOLS) {
+    for (const button of panel.querySelectorAll('.row button')) {
+      if (button.dataset.act !== 'start') button.remove();
+    }
+  }
+  const saved = window.__neoburiNeonGetSaved && window.__neoburiNeonGetSaved();
+  if (saved && saved.stage >= 2 && saved.plan) {
+    const row = panel.querySelector('.row');
+    if (row && !row.querySelector('[data-act="continue"]')) {
+      const btn = document.createElement('button');
+      btn.className = 'primary';
+      btn.dataset.act = 'continue';
+      btn.textContent = `이어하기 (${saved.stage}구역)`;
+      btn.onclick = () => window.__neoburiNeonResume && window.__neoburiNeonResume();
+      row.prepend(btn);
+    }
   }
 };
+
+if (window.Neoburi) {
+  const localSave = window.Neoburi.loadLocal('default', 'neon-vigil');
+  if (localSave && window.__neoburiNeonSetSaved) window.__neoburiNeonSetSaved(localSave);
+  window.Neoburi.init({
+    gameId: 'neon-vigil',
+    position: 'bottom-left',
+    onSaveReset: () => window.__neoburiNeonSetSaved && window.__neoburiNeonSetSaved(null),
+  }).then(() => window.Neoburi.load('default', 'neon-vigil')).then((cloudSave) => {
+    if (cloudSave && window.__neoburiNeonSetSaved) window.__neoburiNeonSetSaved(cloudSave);
+  });
+}
 
 try{initGL();show('title');requestAnimationFrame(frame)}
 catch(e){renderError=e.message;show('error')}
